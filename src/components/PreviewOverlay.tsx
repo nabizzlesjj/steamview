@@ -54,6 +54,7 @@ import type { LibraryEntry, MediaResult, OverlayPosition } from "../types";
 import { entryKey } from "../types";
 import { ScreenshotReel } from "./ScreenshotReel";
 import { TrailerPlayer } from "./TrailerPlayer";
+import { pickTrailerSources, sourcesKey } from "../trailerSources";
 
 /** Extra settle time before warming neighbours, which is never urgent. */
 const PREFETCH_DELAY_MS = 1_200;
@@ -351,15 +352,23 @@ export function PreviewOverlay() {
 
   // --- the fallback ladder --------------------------------------------
 
+  // Which trailers to try, in order. With sound on, Steam's stream (the
+  // only trailer with audio since Steam stopped sending plain files)
+  // comes first; muted, the small silent clip does. See trailerSources.ts.
+  const trailerSources = useMemo(
+    () => (media ? pickTrailerSources(media, settings.muted) : []),
+    [media, settings.muted],
+  );
+
   const stages = useMemo<Stage[]>(() => {
     if (!media) return [];
     const ladder: Stage[] = [];
     const wantsVideo = settings.preview_mode === "trailer" && !settings.data_saver;
-    if (wantsVideo && media.trailer_url) ladder.push("trailer");
+    if (wantsVideo && trailerSources.length > 0) ladder.push("trailer");
     if (media.screenshot_urls.length > 0) ladder.push("screenshots");
     if (media.hero_url) ladder.push("hero");
     return ladder;
-  }, [media, settings.preview_mode, settings.data_saver]);
+  }, [media, trailerSources, settings.preview_mode, settings.data_saver]);
 
   const demote = useCallback(() => setStageIndex((index) => index + 1), []);
 
@@ -370,12 +379,6 @@ export function PreviewOverlay() {
   const width = cardWidth(settings.size, pane?.width ?? null);
   const scale = typeScale(settings.size, width);
   const position = resolvePosition(settings.position, side, settings.dynamic_position);
-  // With sound on, the full trailer: the preferred preview clip is Steam's
-  // short hover loop, which exists to be silent, so un-muting it alone
-  // gave no sound at all. Entries cached before 1.3.3 lack the full URL
-  // until they are re-fetched, and fall back to the preview clip.
-  const trailerUrl =
-    !settings.muted && media.trailer_audio_url ? media.trailer_audio_url : media.trailer_url;
   // The title alone is worth a panel; a shortcut with no store match
   // still gets a labelled preview rather than an anonymous video.
   const hasInfo = Boolean(media.title || media.genres.length > 0 || media.short_description);
@@ -388,9 +391,12 @@ export function PreviewOverlay() {
       <style>{KEYFRAMES}</style>
       <div style={CARD_STYLE}>
         <div style={MEDIA_STYLE}>
-          {stage === "trailer" && trailerUrl ? (
+          {stage === "trailer" && trailerSources.length > 0 ? (
             <TrailerPlayer
-              url={trailerUrl}
+              // A new list (another game, or Muted toggled, which reorders
+              // it) starts over from its first source.
+              key={sourcesKey(trailerSources)}
+              sources={trailerSources}
               poster={media.trailer_thumbnail ?? media.hero_url}
               muted={settings.muted}
               loop={settings.loop}

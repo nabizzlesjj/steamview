@@ -18,7 +18,7 @@ place it makes a security trade-off you should know about.
 
 The backend is Python standard library only — no third-party runtime
 dependencies, so there is no Python supply chain to audit. The frontend
-bundles four packages, listed with their licences in
+bundles five packages — including hls.js, which plays Steam's streamed trailers — listed with their licences in
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 ## What it does not do

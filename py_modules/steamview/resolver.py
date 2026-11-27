@@ -35,10 +35,11 @@ DEFAULT_MAX_CONCURRENCY = 3
 MAX_PREFETCH = 8
 
 #: A cached result without this key was written before 1.3.3, which added
-#: the full trailer for playing with sound. Such an entry is re-resolved
-#: once rather than served: otherwise turning Muted off would keep playing
-#: the silent preview clip until the entry expired, up to a week later.
-CURRENT_RESULT_KEY = "trailer_audio_url"
+#: Steam's trailer stream -- the only trailer with sound since Steam
+#: stopped sending plain video files. Such an entry is re-resolved once
+#: rather than served: otherwise turning Muted off would keep playing the
+#: silent preview clip until the entry expired, up to a week later.
+CURRENT_RESULT_KEY = "trailer_stream_url"
 
 
 def _current(cached: dict[str, Any] | None) -> dict[str, Any] | None:

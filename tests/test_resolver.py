@@ -363,18 +363,18 @@ class TestConcurrencyLimit:
         assert peak <= 3
 
 
-class TestEntriesFromBeforeTheAudioTrailer:
-    """Cached results written before 1.3.3 lack the full-trailer URL."""
+class TestEntriesFromBeforeTheStreamedTrailer:
+    """Cached results written before 1.3.3 lack the trailer stream."""
 
     async def test_an_old_entry_is_re_resolved_once(self, cache, fake_store, hades_details):
         resolver, store = make_resolver(cache, fake_store, appdetails=hades_details)
         entry = {"appid": HADES_APPID, "name": "Hades"}
         old = (await resolver.get_media(entry))
-        old.pop("trailer_audio_url")
+        old.pop("trailer_stream_url")
         cache.put(old["key"], old)
 
         result = await resolver.get_media(entry)
-        assert "trailer_audio_url" in result
+        assert "trailer_stream_url" in result
         assert len(store.appdetails_calls) == 2
 
         # ...and is then served from the cache like any other.
@@ -385,7 +385,7 @@ class TestEntriesFromBeforeTheAudioTrailer:
         resolver, store = make_resolver(cache, fake_store, appdetails=hades_details)
         entry = {"appid": HADES_APPID, "name": "Hades"}
         old = await resolver.get_media(entry)
-        old.pop("trailer_audio_url")
+        old.pop("trailer_stream_url")
         cache.put(old["key"], old)
 
         assert await resolver.prefetch([entry]) == 1

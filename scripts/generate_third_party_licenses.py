@@ -27,6 +27,7 @@ OUTPUT = os.path.join(REPO_ROOT, "THIRD_PARTY_LICENSES.md")
 #: redistributed inside the plugin ZIP.
 BUNDLED = (
     ("@decky/api", "Decky's plugin API; its client is compiled into the bundle."),
+    ("hls.js", "Plays Steam's streamed trailers, so they can have sound (full build)."),
     ("i18next", "Translation runtime."),
     ("react-icons", "The plugin's menu icon; the icon's path data is inlined."),
     ("tslib", "TypeScript runtime helpers, inlined by the compiler."),

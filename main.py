@@ -86,6 +86,7 @@ class Plugin:
                 "trailer_kind": None,
                 "trailer_thumbnail": None,
                 "trailer_audio_url": None,
+                "trailer_stream_url": None,
                 "screenshot_urls": [],
                 "hero_url": None,
                 "note": "backend-error",

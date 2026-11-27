@@ -10,40 +10,60 @@
  *   playback.
  * - On unmount the element is paused, its source cleared and reloaded,
  *   which is what actually releases the decoder. Simply unmounting a
- *   `<video>` is not always enough.
- * - Any playback or network error calls `onUnplayable`, which drops the
- *   overlay to screenshots rather than showing a black box.
+ *   `<video>` is not always enough. A stream's hls.js instance is
+ *   destroyed with it.
  *
- * Playback is started with an explicit `play()` rather than the
- * `autoplay` attribute, so that a refusal can be handled. Chromium may
- * refuse to start a video *with sound* that no click or tap asked for.
- * Steam's browser has been
- * seen allowing it -- the AudioLoader plugin starts menu music with a
- * plain `play()` -- but if a refusal ever comes, the trailer plays
- * silently rather than not at all, and `onSound("blocked")` lets the
- * settings panel say why there is no audio.
+ * It is given a list of sources (see `trailerSources.ts`) and tries them
+ * in order: one that will not play hands over to the next, and only when
+ * all have failed does `onUnplayable` drop the overlay to screenshots.
+ *
+ * A source is either a file the `<video>` plays itself, or Steam's HLS
+ * stream, which Steam's browser cannot play natively (it is Chromium 126;
+ * native HLS arrived around Chrome 142), so hls.js feeds it in through
+ * Media Source Extensions. hls.js runs in the plugin's window and the
+ * `<video>` lives in Steam's library window; that pairing was tested in
+ * Chromium with the video in a separate window, sound included.
+ *
+ * Playback is started with an explicit `play()` (`startPlayback`) rather
+ * than the `autoplay` attribute, so that a refusal of sound can be
+ * handled: the trailer then plays silently and `onSound("blocked")` lets
+ * the settings panel say why.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Hls from "hls.js/dist/hls.min.js";
 
 import { startPlayback } from "../playback";
+import type { TrailerSource } from "../trailerSources";
+
+/**
+ * hls.js settings for a small, muted-by-default preview card, not a
+ * movie player: never fetch more than the card can show, and keep only
+ * a few seconds buffered either side of the playhead.
+ */
+const HLS_CONFIG = {
+  capLevelToPlayerSize: true,
+  maxBufferLength: 10,
+  maxMaxBufferLength: 20,
+  backBufferLength: 10,
+} as const;
 
 interface TrailerPlayerProps {
-  url: string;
+  /** Tried in order; see `pickTrailerSources`. */
+  sources: TrailerSource[];
   poster?: string | null;
   muted: boolean;
   loop: boolean;
   /** How long to wait after focus settles before starting. */
   delayMs: number;
-  /** Called when this trailer cannot be played, for any reason. */
+  /** Called when no source can be played, for any reason. */
   onUnplayable: () => void;
   /** Whether a trailer meant to have sound got to play with it. */
   onSound?: (outcome: "ok" | "blocked") => void;
 }
 
-
 export function TrailerPlayer({
-  url,
+  sources,
   poster,
   muted,
   loop,
@@ -52,7 +72,10 @@ export function TrailerPlayer({
   onSound,
 }: TrailerPlayerProps) {
   const [armed, setArmed] = useState(delayMs <= 0);
+  /** Which source is being tried. The parent re-keys us when the list changes. */
+  const [index, setIndex] = useState(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const source = sources[index];
 
   /**
    * True once sound was refused and the trailer fell back to silence.
@@ -61,16 +84,79 @@ export function TrailerPlayer({
    */
   const forcedMute = useRef(false);
 
-  // Re-arm from scratch whenever the trailer changes.
+  /** The setting as of now, for a stream that becomes ready later. */
+  const mutedRef = useRef(muted);
+
+  const advance = useCallback(() => setIndex((current) => current + 1), []);
+
+  // Every source tried and failed: let the parent fall back.
+  useEffect(() => {
+    if (index >= sources.length) onUnplayable();
+  }, [index, sources.length, onUnplayable]);
+
+  // Arm once, after the delay. Changing sources re-keys the component.
   useEffect(() => {
     if (delayMs <= 0) {
       setArmed(true);
       return;
     }
-    setArmed(false);
     const timer = setTimeout(() => setArmed(true), delayMs);
     return () => clearTimeout(timer);
-  }, [url, delayMs]);
+  }, [delayMs]);
+
+  // Attach the source and start it.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!armed || !video || !source) return;
+    let cancelled = false;
+    let hls: Hls | null = null;
+    forcedMute.current = false;
+
+    const begin = () =>
+      void startPlayback(video, mutedRef.current, () => cancelled, {
+        onSound: source.sound ? onSound : undefined,
+        onUnplayable: advance,
+        onForcedMute: () => {
+          forcedMute.current = true;
+        },
+      });
+
+    if (source.kind === "hls") {
+      if (!Hls.isSupported()) {
+        advance();
+        return;
+      }
+      hls = new Hls(HLS_CONFIG);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (!cancelled) begin();
+      });
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        // Non-fatal errors are hls.js recovering on its own.
+        if (data.fatal && !cancelled) advance();
+      });
+      hls.loadSource(source.url);
+      hls.attachMedia(video);
+    } else {
+      begin();
+    }
+
+    return () => {
+      cancelled = true;
+      try {
+        hls?.destroy();
+      } catch {
+        // Already torn down.
+      }
+    };
+    // Keyed on the source's identity: a new list re-keys the component.
+  }, [armed, source, onSound, advance]);
+
+  // The setting changed mid-play: apply it without restarting the stream.
+  useEffect(() => {
+    mutedRef.current = muted;
+    const video = videoRef.current;
+    if (video && !forcedMute.current) video.muted = muted;
+  }, [muted]);
 
   // Tear the decoder down properly on unmount or source change.
   useEffect(() => {
@@ -85,41 +171,21 @@ export function TrailerPlayer({
         // Nothing useful to do if the element is already gone.
       }
     };
-  }, [url, armed]);
+  }, [source, armed]);
 
-  // Start playback, and re-apply the setting when it changes mid-play.
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!armed || !video) return;
-    let cancelled = false;
-    forcedMute.current = false;
-    void startPlayback(video, muted, () => cancelled, {
-      onSound,
-      onUnplayable,
-      onForcedMute: () => {
-        forcedMute.current = true;
-      },
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [armed, url, muted, onSound, onUnplayable]);
-
-  if (!armed) {
-    return poster ? (
-      <img src={poster} alt="" style={STILL_STYLE} draggable={false} />
-    ) : null;
+  if (!armed || !source) {
+    return poster ? <img src={poster} alt="" style={STILL_STYLE} draggable={false} /> : null;
   }
 
   return (
     <video
       // A fresh element per source: the teardown above clears the element
       // it was given, and reusing one across sources let it clear the
-      // *new* source when a clip changed in place (Muted toggled mid-play,
-      // or a game changed with no autoplay delay).
-      key={url}
+      // *new* source when a clip changed in place.
+      key={`${source.kind}:${source.url}`}
       ref={videoRef}
-      src={url}
+      // A stream is attached by hls.js; only a file sets src directly.
+      src={source.kind === "file" ? source.url : undefined}
       poster={poster ?? undefined}
       muted={muted}
       loop={loop}
@@ -128,8 +194,10 @@ export function TrailerPlayer({
       disablePictureInPicture
       controls={false}
       style={STILL_STYLE}
-      onError={onUnplayable}
-      onStalled={onUnplayable}
+      // A stream's errors come through hls.js, which recovers from what
+      // it can; the element's own error means the source is unusable.
+      onError={advance}
+      onStalled={source.kind === "file" ? advance : undefined}
       onPlaying={() => {
         // Steam can un-mute media it did not create; hold the setting --
         // unless sound was refused, when silence is the fallback to keep.

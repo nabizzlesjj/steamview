@@ -235,6 +235,7 @@ class TestSerialisation:
             "trailer_kind",
             "trailer_thumbnail",
             "trailer_audio_url",
+            "trailer_stream_url",
             "screenshot_urls",
             "hero_url",
             "short_description",
@@ -446,3 +447,73 @@ class TestTrailerWithSound:
         )
         restored = MediaResult.from_dict(original.to_dict())
         assert restored.trailer_audio_url == original.trailer_audio_url
+
+
+#: One movie as Steam sends it since about October 2026: streaming
+#: manifests only, no webm or mp4 (shape from a real payload published by
+#: the steam_api Ruby client's fixtures).
+CURRENT_MOVIE = {
+    "id": 256698790,
+    "name": "Jungle Inferno",
+    "thumbnail": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/256698790/movie.293x165.jpg?t=1682961253",
+    "dash_av1": "https://video.akamai.steamstatic.com/store_trailers/440/129304/a9d97f/1749861261/dash_av1.mpd?t=1682961253",
+    "dash_h264": "https://video.akamai.steamstatic.com/store_trailers/440/129304/a9d97f/1749861261/dash_h264.mpd?t=1682961253",
+    "hls_h264": "https://video.akamai.steamstatic.com/store_trailers/440/129304/a9d97f/1749861261/hls_264_master.m3u8?t=1682961253",
+    "highlight": True,
+}
+
+
+class TestStreamedTrailers:
+    """Steam's current payloads carry streams, not files."""
+
+    def payload(self, **movie_changes):
+        return {"name": "Team Fortress 2", "movies": [{**CURRENT_MOVIE, **movie_changes}]}
+
+    def test_the_stream_is_the_trailer_with_sound(self):
+        result = build_from_appdetails(self.payload(), key="k", kind="steam", resolved_appid=440)
+        assert result.trailer_stream_url == CURRENT_MOVIE["hls_h264"]
+        # No files any more: this is why 1.3.3's first fix gave no sound.
+        assert result.trailer_audio_url is None
+
+    def test_without_a_microtrailer_the_stream_is_the_only_trailer(self):
+        result = build_from_appdetails(
+            self.payload(), key="k", kind="steam", resolved_appid=440, probe=lambda url: False
+        )
+        assert result.trailer_url is None
+        assert result.trailer_stream_url is not None
+        assert result.is_empty is False
+
+    def test_with_a_microtrailer_both_are_offered(self):
+        result = build_from_appdetails(
+            self.payload(), key="k", kind="steam", resolved_appid=440, probe=lambda url: True
+        )
+        assert result.trailer_kind == "microtrailer"
+        assert result.trailer_stream_url == CURRENT_MOVIE["hls_h264"]
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://evil.example/hls_264_master.m3u8",
+            "https://steamstatic.com.evil.example/x.m3u8",
+            "https://notsteamstatic.com/x.m3u8",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "",
+            None,
+            42,
+        ],
+    )
+    def test_a_stream_off_steams_media_hosts_is_refused(self, url):
+        assert media.resolve_trailer_stream({"hls_h264": url}) is None
+
+    def test_a_protocol_relative_or_http_stream_is_upgraded(self):
+        url = "//video.akamai.steamstatic.com/store_trailers/1/2/h/3/hls_264_master.m3u8"
+        assert media.resolve_trailer_stream({"hls_h264": url}) == "https:" + url
+
+    @pytest.mark.parametrize("movie", [None, {}, "junk", {"dash_h264": "https://video.akamai.steamstatic.com/a.mpd"}])
+    def test_no_hls_stream_means_none(self, movie):
+        assert media.resolve_trailer_stream(movie) is None
+
+    def test_it_survives_the_cache_round_trip(self):
+        original = build_from_appdetails(self.payload(), key="k", kind="steam", resolved_appid=440)
+        assert MediaResult.from_dict(original.to_dict()).trailer_stream_url == original.trailer_stream_url

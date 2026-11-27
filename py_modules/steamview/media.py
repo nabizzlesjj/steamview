@@ -14,8 +14,17 @@ Trailer selection, best first:
    therefore always correct when present.
 3. The movie's 480p ``mp4``, for the rare entry with no webm variant.
 
+Steam stopped sending 2 and 3 around October 2026: the appdetails
+payload now carries only streaming manifests (``dash_av1``,
+``dash_h264``, ``hls_h264``), so for current payloads both are ``None``
+and step 1 is the only file left. :attr:`MediaResult.trailer_stream_url`
+is the ``hls_h264`` manifest, which the frontend plays through hls.js;
+it is the only source of a trailer *with sound* now, and the only trailer
+at all for a game with no microtrailer. 2 and 3 are still read, for any
+payload that carries them.
+
 Separately, :attr:`MediaResult.trailer_audio_url` is always the full
-trailer (2, else 3), whatever step 1 found. The microtrailer exists to be
+trailer file (2, else 3), whatever step 1 found. The microtrailer exists to be
 a silent hover loop, so with the user's **Muted** setting off it is the
 wrong clip: someone who turned sound on wants to hear the trailer, and
 the full one is the clip that has its audio. The frontend picks between
@@ -33,6 +42,7 @@ import html
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Sequence
+from urllib.parse import urlsplit
 
 #: CDN hosts that serve Steam's app media, in preference order.
 #: All three front the same origin; listing several survives one of them
@@ -82,6 +92,9 @@ class MediaResult:
     #: The full trailer, which carries the game's audio; see the module
     #: docstring. Equal to ``trailer_url`` when no microtrailer was used.
     trailer_audio_url: str | None = None
+    #: Steam's HLS manifest for the trailer, with sound; see the module
+    #: docstring. Only ever on a ``*.steamstatic.com`` host.
+    trailer_stream_url: str | None = None
     screenshot_urls: list[str] = field(default_factory=list)
     hero_url: str | None = None
     short_description: str | None = None
@@ -90,7 +103,9 @@ class MediaResult:
 
     @property
     def is_empty(self) -> bool:
-        return not (self.trailer_url or self.screenshot_urls or self.hero_url)
+        return not (
+            self.trailer_url or self.trailer_stream_url or self.screenshot_urls or self.hero_url
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -103,6 +118,7 @@ class MediaResult:
             "trailer_kind": self.trailer_kind,
             "trailer_thumbnail": self.trailer_thumbnail,
             "trailer_audio_url": self.trailer_audio_url,
+            "trailer_stream_url": self.trailer_stream_url,
             "screenshot_urls": list(self.screenshot_urls),
             "hero_url": self.hero_url,
             "short_description": self.short_description,
@@ -125,6 +141,7 @@ class MediaResult:
             trailer_kind=raw.get("trailer_kind") or None,
             trailer_thumbnail=raw.get("trailer_thumbnail") or None,
             trailer_audio_url=raw.get("trailer_audio_url") or None,
+            trailer_stream_url=raw.get("trailer_stream_url") or None,
             screenshot_urls=[str(url) for url in screenshots if isinstance(url, str)]
             if isinstance(screenshots, list)
             else [],
@@ -317,6 +334,26 @@ def resolve_audio_trailer(movie: dict[str, Any] | None) -> str | None:
     return _variant(movie, "webm") or _variant(movie, "mp4")
 
 
+#: The only hosts a trailer stream may come from. hls.js fetches the
+#: manifest and every segment it lists, so a stream pointing anywhere else
+#: would break the promise that SteamView only talks to Steam.
+STREAM_HOST_SUFFIX = ".steamstatic.com"
+
+
+def resolve_trailer_stream(movie: dict[str, Any] | None) -> str | None:
+    """The trailer's HLS manifest, on a Steam media host, or ``None``."""
+    if not isinstance(movie, dict):
+        return None
+    url = https(movie.get("hls_h264"))
+    if not url:
+        return None
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return None
+    return url if host.endswith(STREAM_HOST_SUFFIX) else None
+
+
 def extract_screenshots(payload: Any, limit: int = MAX_SCREENSHOTS) -> list[str]:
     """Full-size screenshot URLs from an appdetails payload."""
     screenshots = payload.get("screenshots") if isinstance(payload, dict) else None
@@ -360,6 +397,7 @@ def build_from_appdetails(
         trailer_kind=trailer_kind,
         trailer_thumbnail=https(movie.get("thumbnail")) if isinstance(movie, dict) else None,
         trailer_audio_url=resolve_audio_trailer(movie),
+        trailer_stream_url=resolve_trailer_stream(movie),
         screenshot_urls=extract_screenshots(data),
         hero_url=https(data.get("header_image")) or fallback_hero,
         short_description=clean_description(data.get("short_description")),

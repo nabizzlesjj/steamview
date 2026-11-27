@@ -4,21 +4,35 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [1.3.3] - 2026-11-12
+## [1.3.3] - 2026-11-27
 
 ### Fixed
 
-- **Turning Muted off gave no sound.** For most games the preview plays
-  Steam's short hover clip, which is meant to be silent, and the setting
-  only un-muted that clip. With Muted off, SteamView now plays the game's
-  full trailer, which has its audio. Previews you have already seen are
-  re-fetched once to pick this up.
+- **Turning Muted off gave no sound.** Two things stood in the way. For
+  most games the preview plays Steam's short hover clip, which is meant
+  to be silent, and the setting only un-muted that clip. And around
+  October 2026 Steam stopped sending plain trailer files through its
+  store API at all -- trailers now come only as streams, which Steam's
+  built-in browser cannot play by itself. With Muted off, SteamView now
+  plays the trailer stream, sound included, through the hls.js library.
+  Previews you have already seen are re-fetched once to pick this up.
+- **Games without a short clip lost their trailer** in the same Steam
+  change and fell back to screenshots. They play the stream again.
 - If Steam ever refuses to play trailer sound, the trailer now plays
   silently instead of falling back to screenshots, and the Muted setting
   says why.
 - Changing a trailer in place -- toggling Muted mid-play, or moving to
   another game with Autoplay delay at 0 -- could leave a blank video.
   Each clip now gets a fresh player.
+
+### Added
+
+- **hls.js 1.7.4** (Apache-2.0), the plugin's first new dependency since
+  1.0: the full build, because the lighter one plays no sound when a
+  stream carries its audio as a separate track, as Steam's likely do.
+  It adds about 620 KB to the plugin. Its licence is in
+  THIRD_PARTY_LICENSES.md. Stream URLs are only ever accepted from
+  Steam's media hosts (`*.steamstatic.com`).
 
 ## [1.3.2] - 2026-10-16
 

@@ -354,14 +354,44 @@ In order:
 If Valve moves or removes microtrailers, step 1 stops matching and step 2
 takes over with no code change.
 
+**Steam stopped sending trailer files.** Around October 2026 the
+`appdetails` payload dropped `webm` and `mp4` from movies; each now
+carries only streaming manifests, `dash_av1`, `dash_h264` and
+`hls_h264` (reported independently by two other projects whose parsers
+broke on it; this session could not reach Steam's API to see it first
+hand). Steps 2 and 3 above therefore find nothing on a current payload,
+and the microtrailer is the only plain file left. The resolver still
+reads 2 and 3 for any payload that carries them.
+
 **With sound.** The microtrailer exists to be a silent hover loop, so it
-is the wrong clip when the user turns **Muted** off. Up to 1.3.2 the
-setting only flipped the element's `muted` flag, which un-muted a clip
-with nothing to hear. Every result now also carries `trailer_audio_url`,
-the full trailer (step 2, else 3), and the overlay plays that instead
-whenever Muted is off. Keeping both in one cached result means the
-choice is the frontend's and the cache stays valid either way; entries
-cached before the field existed are re-resolved once rather than served.
+is the wrong clip when the user turns **Muted** off. Every result also
+carries `trailer_stream_url`, the movie's `hls_h264` manifest, accepted
+only from a `*.steamstatic.com` host because hls.js fetches every
+segment it lists. `trailerSources.ts` orders what to try: with sound,
+the stream first, then any legacy file, then the silent clip; muted, the
+clip first, then the stream — which is also what gives a game with no
+clip a trailer again. The player works down that list, and only when
+every source has failed does the overlay drop to screenshots. Keeping
+all three in one cached result makes the choice the frontend's; entries
+cached before the stream field existed are re-resolved once.
+
+**Why hls.js.** Steam's browser is Chromium 126 by the most recent
+reports, and native HLS playback only arrived around Chrome 142, so the
+stream is fed through Media Source Extensions by hls.js (Apache-2.0),
+added in 1.3.3 with the user's go-ahead. It is the *full* build,
+imported as its own pre-minified file because `@decky/rollup` does not
+minify (≈620 KB of the bundle). The light build was tested and rejected:
+with the audio as a separate rendition — the usual layout for streams
+packaged from DASH — it played video with no sound at all.
+
+hls.js runs in the plugin's window while the `<video>` lives in Steam's
+SP window. That pairing, the Muted case and the separate-audio case were
+tested in Chromium against locally generated HLS streams, with the video
+in a separate popup window, and again with hls.js bundled exactly as the
+plugin build bundles it: video and audio decoded in every case, and the
+transmuxing worker hls.js injects survived bundling. Its configuration
+is a preview's, not a player's: capped to the card's size, about ten
+seconds buffered.
 
 Playback starts with an explicit `play()` (`src/playback.ts`) rather than
 the `autoplay` attribute, so a refusal can be handled. Chromium may
@@ -451,7 +481,8 @@ trailer kind and screenshot count.
 
 | # | Risk | Mitigation |
 | --- | --- | --- |
-| 1 | Microtrailer path changes or disappears | Probed, never assumed; falls back to the API's own webm |
+| 1 | Microtrailer path changes or disappears | Probed, never assumed; falls back to Steam's trailer stream |
+| 1a | Steam changes its trailer delivery again | Every source is optional and tried in turn; with none, screenshots, as for a game with no trailer |
 | 2 | `focusin` stops firing for gamepad nav | Not relied on: the `activeElement` poll always runs, with the nav controller behind it |
 | 2a | A DOM check assumes one realm | `isElement` in `steam/dom.ts`; ESLint rejects `instanceof` against DOM classes |
 | 2b | Steam outpaces Decky's router hook | The QAM panel detects that the overlay never mounted and says to update Decky |
